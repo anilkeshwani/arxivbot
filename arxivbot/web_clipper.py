@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from argparse import ArgumentParser
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 import html as html_lib
 import json
@@ -11,9 +12,10 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import requests
+import yaml
 
 from arxivbot.constants import CLIPPINGS_DIR
 
@@ -47,6 +49,25 @@ _YAML_UNSAFE_RE = re.compile("[\x7f-\x9f\u2028\u2029]")
 _FETCH_STATUS_RE = re.compile(r"Failed to fetch: (\d{3})(.*)")
 _BROWSER_STATUSES = {401, 402, 403, 407, 429, 451}
 WAYBACK_TIMEOUT = 30
+# Defuddle swaps in a page's JSON-LD articleBody as plain text when that is much longer than what it extracted,
+# as on pages whose hidden carousel slides it drops; the Markdown then comes out as one long line
+_FLAT_BODY_CHARS = 2000
+_SCHEMA_TEXT_KEYS = {"articleBody", "text"}
+_JSON_LD_RE = re.compile(r"(<script\b[^>]*application/ld\+json[^>]*>)(.*?)(</script>)", re.I | re.S)
+_CDATA_RE = re.compile(r"\A\s*(?://)?\s*<!\[CDATA\[(.*?)(?://)?\s*\]\]>\s*\Z", re.S)
+_BASE_RE = re.compile(r"<base\b[^>]*\bhref\s*=\s*[\"']?https?://", re.I)
+HF_TIMEOUT = 30
+_HF_HOSTS = {"huggingface.co", "www.huggingface.co"}
+_HF_MODEL_PATH_RE = re.compile(r"^/([\w.-]+)/([\w.-]+)/?$")
+# First path segments of Hugging Face pages that are not <org>/<repo> model pages
+_HF_SECTIONS = {"api", "blog", "collections", "datasets", "docs", "learn", "models", "organizations", "papers", "posts"}
+_HF_SECTIONS |= {"settings", "spaces"}
+_FRONT_MATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)^---[ \t]*(?:\r?\n|\Z)", re.S | re.M)
+# Fenced code blocks, also indented under list items, and inline code spans, whose links are left alone
+_CODE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,}).*?^[ \t]*\1[^\n]*$|`[^`\n]+`", re.S | re.M)
+# A Markdown link or image, whose text may hold one level of brackets, as in a linked badge [![alt](img)](link)
+_MD_TARGET_RE = re.compile(r"(!?)\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(\s*([^)\s]+)")
+_HTML_TARGET_RE = re.compile(r"\b(src|href)(\s*=\s*)([\"'])(.*?)\3", re.I)
 
 
 class ClipError(RuntimeError):
@@ -100,11 +121,24 @@ def _yaml_str(value: str) -> str:
     return json.dumps(_YAML_UNSAFE_RE.sub("", value), ensure_ascii=False)
 
 
+def _hf_repo_id(url: str) -> str | None:
+    parts = urlsplit(url)
+    if parts.hostname not in _HF_HOSTS or not (m := _HF_MODEL_PATH_RE.match(parts.path)):
+        return None
+    return None if m.group(1) in _HF_SECTIONS else f"{m.group(1)}/{m.group(2)}"
+
+
 def canonical_url(url: str) -> str:
-    """The URL a page is clipped and matched under: an X post loses twitter.com hosts and share suffixes like ?s=20."""
+    """The URL a page is clipped and matched under.
+
+    An X post loses twitter.com hosts and share suffixes like ?s=20, and a Hugging Face model page its trailing slash
+    and query.
+    """
     parts = urlsplit(url)
     if parts.hostname in _X_HOSTS and (m := _X_POST_PATH_RE.match(parts.path)):
         return f"https://x.com/{m.group(1)}/status/{m.group(2)}"
+    if repo_id := _hf_repo_id(url):
+        return f"https://huggingface.co/{repo_id}"
     return url
 
 
@@ -133,6 +167,95 @@ def build_clipping(url: str, page: dict, created: date) -> tuple[str, str]:
     lines.append(f"description: {_yaml_str(description)}" if description else "description:")
     lines += ["tags:", '  - "clippings"', "---"]
     return title, "\n".join(lines) + "\n" + (page.get("content") or "").strip() + "\n"
+
+
+def _resolve_hf_links(markdown: str, repo_id: str) -> str:
+    """Point a model card's relative links at the repo's file pages and its relative images at the files."""
+
+    def resolve(target: str, image: bool) -> str:
+        parts = urlsplit(target)
+        if parts.scheme or parts.netloc or target.startswith("#"):
+            return target
+        if target.startswith("/"):
+            return f"https://huggingface.co{target}"
+        # Joined against a placeholder root so that ../ cannot climb out of the repo
+        path = urljoin("https://repo/", target).removeprefix("https://repo/")
+        return f"https://huggingface.co/{repo_id}/{'resolve' if image else 'blob'}/main/{path}"
+
+    def md_target(m: re.Match) -> str:
+        text = _MD_TARGET_RE.sub(md_target, m.group(2))
+        return f"{m.group(1)}[{text}]({resolve(m.group(3), bool(m.group(1)))}"
+
+    def html_target(m: re.Match) -> str:
+        return f"{m.group(1)}{m.group(2)}{m.group(3)}{resolve(m.group(4), m.group(1).lower() == 'src')}{m.group(3)}"
+
+    def rewrite(text: str) -> str:
+        return _HTML_TARGET_RE.sub(html_target, _MD_TARGET_RE.sub(md_target, text))
+
+    out, last = [], 0
+    for code in _CODE_RE.finditer(markdown):
+        out += [rewrite(markdown[last : code.start()]), code.group(0)]
+        last = code.end()
+    return "".join(out) + rewrite(markdown[last:])
+
+
+def _strip_front_matter(card: str) -> str:
+    card = card.removeprefix("\ufeff")
+    if not (m := _FRONT_MATTER_RE.match(card)):
+        return card
+    try:
+        # A README may open with a --- rule instead
+        is_mapping = isinstance(yaml.safe_load(m.group(1)), dict)
+    except yaml.YAMLError:
+        is_mapping = False
+    return card[m.end() :] if is_mapping else card
+
+
+def hf_model_id(url: str) -> str | None:
+    """The canonical id of the Hugging Face model whose page url is, or None for any other page.
+
+    Repo ids are case-insensitive, and the API redirects to the id as the repo spells it.
+    """
+    if not (repo_id := _hf_repo_id(url)):
+        return None
+    try:
+        resp = requests.get(f"https://huggingface.co/api/models/{repo_id}", timeout=HF_TIMEOUT)
+        # Only a model has an API entry; other two-part paths and missing repos get a 401
+        if resp.status_code in (401, 404):
+            return None
+        resp.raise_for_status()
+        return resp.json().get("id") or repo_id
+    except (requests.RequestException, ValueError) as e:
+        LOGGER.warning(f"Could not look up {repo_id} on Hugging Face, clipping its page with Defuddle: {e}")
+        return None
+
+
+def hf_model_card(repo_id: str) -> dict | None:
+    """A Defuddle-style page holding the model card of repo_id, from its README, or None if that cannot be fetched.
+
+    Raises ClipError if the repo has no card. A gated or private repo's README needs a login, though its page shows it.
+    """
+    try:
+        resp = requests.get(f"https://huggingface.co/{repo_id}/raw/main/README.md", timeout=HF_TIMEOUT)
+    except requests.RequestException as e:
+        LOGGER.warning(f"Could not get the model card of {repo_id}, clipping its page with Defuddle: {e}")
+        return None
+    card = _strip_front_matter(resp.content.decode("utf-8", errors="replace"))
+    if resp.status_code == 404 or (resp.status_code == 200 and not card.strip()):
+        raise ClipError(f"{repo_id} has no model card (README.md)")
+    if resp.status_code != 200:
+        LOGGER.info(f"The README of {repo_id} gave {resp.status_code}, clipping its page with Defuddle")
+        return None
+    return {"content": _resolve_hf_links(card, repo_id)}
+
+
+def _model_page(repo_id: str | None, extract: Callable[[], dict]) -> dict:
+    """The page of model repo_id built from its card, else from extract(), titled as the model. extract() if None."""
+    if not repo_id:
+        return extract()
+    page = hf_model_card(repo_id) or extract()
+    # The page's own title, as the Web Clipper saves it; Defuddle titles it "Hugging Face"
+    return page | {"title": f"{repo_id} · Hugging Face", "author": repo_id.split("/")[0]}
 
 
 def find_clipping(url: str, clippings_dir: Path) -> Path | None:
@@ -174,6 +297,81 @@ def _save_page(url: str, page: dict, clippings_dir: Path, today: date | None) ->
         raise NeedsBrowserError(message, "no content, needs a login or JavaScript")
     title, note = build_clipping(url, page, today or date.today())
     return _save(_new_note_path(clippings_dir, sanitize_clip_filename(title)), note)
+
+
+def _without_schema_text(data):
+    if isinstance(data, list):
+        return [_without_schema_text(item) for item in data]
+    if isinstance(data, dict):
+        return {k: _without_schema_text(v) for k, v in data.items() if k not in _SCHEMA_TEXT_KEYS}
+    return data
+
+
+def _strip_schema_text(html: str) -> str:
+    """The page without the articleBody and text fields of its JSON-LD, which Defuddle may use as the body."""
+
+    def strip(m: re.Match) -> str:
+        script = cdata.group(1) if (cdata := _CDATA_RE.match(m.group(2))) else m.group(2)
+        try:
+            data = json.loads(script)
+        except ValueError:
+            return m.group(0)
+        return m.group(1) + json.dumps(_without_schema_text(data)).replace("</", "<\\/") + m.group(3)
+
+    return _JSON_LD_RE.sub(strip, html)
+
+
+def is_flattened(page: dict) -> bool:
+    """Whether Defuddle's body is the page's JSON-LD text, a long single line, rather than the page itself."""
+    content = (page.get("content") or "").strip()
+    schema = page.get("schemaOrgData")
+    return len(content) > _FLAT_BODY_CHARS and "\n" not in content and _without_schema_text(schema) != schema
+
+
+def _defuddle_html(html: str, url: str) -> dict:
+    # Defuddle resolves a saved page's relative links and images against its <base>, the page's own if absolute
+    if not _BASE_RE.search(html):
+        base = f'<base href="{html_lib.escape(url)}">'
+        based, n = re.subn(r"<head\b[^>]*>", lambda m: m.group(0) + base, html, count=1, flags=re.I)
+        html = based if n else base + html
+    with tempfile.TemporaryDirectory(prefix="arxivbot_page_") as tmp_dir:
+        page_path = Path(tmp_dir) / "page.html"
+        page_path.write_text(html, encoding="utf-8")
+        return run_defuddle(str(page_path))
+
+
+def _words(page: dict) -> int:
+    return len((page.get("content") or "").split())
+
+
+def _unflatten(url: str, page: dict, html: str | None = None) -> dict:
+    """Extract the page again without its JSON-LD text if Defuddle used that as the body. html is fetched if None.
+
+    The first extraction is kept, unformatted, if the second fails or is no better.
+    """
+    if not is_flattened(page):
+        return page
+    base = url
+    try:
+        if html is None:
+            resp = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=DEFUDDLE_TIMEOUT)
+            resp.raise_for_status()
+            declared = "charset" in resp.headers.get("content-type", "").lower()
+            html = resp.content.decode((resp.encoding if declared else resp.apparent_encoding) or "utf-8", "replace")
+            base = resp.url
+        retry = _defuddle_html(_strip_schema_text(html), base)
+    except (requests.RequestException, ClipError, LookupError) as e:
+        LOGGER.warning(f"Saving {url} unformatted: Defuddle used its JSON-LD text as the body and a retry failed: {e}")
+        return page
+    if not (retry.get("content") or "").strip() or is_flattened(retry):
+        LOGGER.warning(f"Saving {url} unformatted: Defuddle used its JSON-LD text as the body, also on a retry")
+        return page
+    # The JSON-LD text may hold content the page hides, such as carousel slides, which the retry leaves out
+    LOGGER.warning(
+        f"{url}: Defuddle used its JSON-LD text as the body ({_words(page)} words, unformatted); "
+        f"saving a second extraction without it ({_words(retry)} words)"
+    )
+    return retry
 
 
 def _already_clipped(url: str, clippings_dir: Path) -> Path | None:
@@ -235,16 +433,25 @@ def clip_url(
 
     A page the server cannot get is clipped from a Wayback Machine snapshot taken today, if wayback is set.
     """
-    url = canonical_url(url)
+    url, repo_id = _canonical_page(url)
     if existing := _already_clipped(url, clippings_dir):
         return existing, False
     today = today or date.today()
     try:
-        return _save_page(url, run_defuddle(url), clippings_dir, today)
+        page = _model_page(repo_id, lambda: _unflatten(url, run_defuddle(url)))
+        return _save_page(url, page, clippings_dir, today)
     except NeedsBrowserError:
         if wayback and (clipped := clip_wayback(url, clippings_dir, today)):
             return clipped
         raise
+
+
+def _canonical_page(url: str) -> tuple[str, str | None]:
+    """(canonical URL, model id) of a page, the model id None unless it is a Hugging Face model page."""
+    url = canonical_url(url)
+    if repo_id := hf_model_id(url):
+        url = f"https://huggingface.co/{repo_id}"
+    return url, repo_id
 
 
 def _page_url(html: str) -> str | None:
@@ -264,17 +471,11 @@ def clip_html(
     html = html_path.read_text(encoding="utf-8", errors="replace")
     if not (url := _page_url(html) or url):
         raise ClipError("The saved page does not name its URL. Send its link along with the file.")
-    url = canonical_url(url)
+    url, repo_id = _canonical_page(url)
     if existing := _already_clipped(url, clippings_dir):
         return existing, False
-
-    # Defuddle resolves a saved page's relative links and images against its <base>
-    base = f'<base href="{html_lib.escape(url)}">'
-    based, n = re.subn(r"<head\b[^>]*>", lambda m: m.group(0) + base, html, count=1, flags=re.I)
-    with tempfile.TemporaryDirectory(prefix="arxivbot_page_") as tmp_dir:
-        page_path = Path(tmp_dir) / "page.html"
-        page_path.write_text(based if n else base + html, encoding="utf-8")
-        return _save_page(url, run_defuddle(str(page_path)), clippings_dir, today)
+    page = _model_page(repo_id, lambda: _unflatten(url, _defuddle_html(html, url), html))
+    return _save_page(url, page, clippings_dir, today)
 
 
 def clip_markdown(md_path: Path, clippings_dir: Path = CLIPPINGS_DIR) -> tuple[Path, bool]:

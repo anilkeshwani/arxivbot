@@ -38,6 +38,7 @@ def _post(text, extra_entities=()):
             [],
         ),
         ("https://huggingface.co/papers/2408.16532", [("2408.16532", "https://huggingface.co/papers/2408.16532")], []),
+        ("https://huggingface.co/Qwen/Qwen3-8B", [], ["https://huggingface.co/Qwen/Qwen3-8B"]),
         (
             "Nice: https://blog.example.com/notes/2408.12345-review.",
             [],

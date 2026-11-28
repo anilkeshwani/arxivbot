@@ -14,6 +14,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - The SQLite database `.papers.db` and the `OBSIDIAN_DB_PATH` environment variable. Remove the file from the vault with `git rm --cached .papers.db` and add it to `.gitignore`, or delete it.
 
+### Fixed
+
+- Clipped pages no longer come out as one unformatted line of text. On pages with hidden content, such as Qwen blog posts with demo carousels, Defuddle (0.19.5 and 0.19.13 at least) replaces what it extracted with the page's JSON-LD `articleBody` as plain text, losing headings, links, images and line breaks. A body that is one line over 2,000 characters on a page with JSON-LD text is extracted again from the page with that text removed. A warning gives the word count of both extractions, since the second leaves out content the page hides. If the second extraction fails, is empty or is again one line, the first is saved with a warning that the note is unformatted.
+- Hugging Face model pages (`huggingface.co/<org>/<repo>`) are clipped from the repo's `README.md` instead of with Defuddle, which titled them "Hugging Face" and dropped about half the model card. The note is titled `<org>/<repo> · Hugging Face`, with the org as author, the card's YAML front matter dropped and relative links and images resolved against the repo. Its `source` is the model URL with the repo id as the Hugging Face API spells it and without a trailing slash or query, so `huggingface.co/qwen/qwen3-8b/` matches a note clipped from `huggingface.co/Qwen/Qwen3-8B`. When the README cannot be fetched, as for gated or private models whose README needs a login, the page is extracted with Defuddle under the same title and author. A saved `.html` of a model page, or a Wayback Machine snapshot of one, is built from the README too when it can be fetched. A model without a card fails with an error. Paper, dataset, Space and other Hugging Face pages are clipped as before. So is any page when the Hugging Face API cannot be reached.
+
 ## [0.8.0] - 2026-11-04
 
 ### Added

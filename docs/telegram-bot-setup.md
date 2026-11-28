@@ -105,7 +105,7 @@ Upgrade with `uv tool install --reinstall git+https://github.com/anilkeshwani/ar
 ## What the bot recognizes
 
 - **Papers**, imported with `obsidian-import`: arXiv links and IDs, DOIs and publisher links containing one, Semantic Scholar links, and Hugging Face and alphaXiv paper pages. A paper link that neither Semantic Scholar nor arXiv knows is clipped instead.
-- **Everything else**, clipped as by `obsidian-clip`. X posts are titled with the handle and the post's opening words, and saved under one `x.com` URL whichever form the link had.
+- **Everything else**, clipped as by `obsidian-clip`. X posts are titled with the handle and the post's opening words, and saved under one `x.com` URL whichever form the link had. Hugging Face model pages are built from the repo's `README.md`, or extracted from the page when the README needs a login (gated or private models), and titled `<org>/<repo> · Hugging Face`.
 
 One post can hold several links; each becomes its own commit, and the post ends with one push. A `.html` or `.md` file is clipped as described in [Pages that need your login](#pages-that-need-your-login).
 
@@ -116,7 +116,7 @@ Some pages cannot be fetched from the server: paywalled articles (including gift
 - **A note from the Obsidian Web Clipper.** Clip the page as usual, but save it as a file from the clipper's menu instead of adding it to Obsidian, then send the `.md` file to the channel. The bot saves it to `Clippings/` unchanged, so it matches clips made straight into the vault.
 - **The page itself.** Save it from the browser with **Save Page As** > **Webpage, HTML Only** (Firefox: **Web Page, HTML only**), then send the `.html` file. The bot extracts it with Defuddle like any other page. The note's `source` is the page's canonical URL; for a page that names none, put its link in the file's caption.
 
-Either way the server never contacts the site: it only processes what your browser loaded. A file whose `source` is already in `Clippings/` is skipped. Bots can download files up to 20 MB.
+Either way the server never contacts the site: it only processes what your browser loaded. The one exception is a saved Hugging Face model page, whose model card the bot fetches from the repo when it can. A file whose `source` is already in `Clippings/` is skipped. Bots can download files up to 20 MB.
 
 The same works from a shell with `obsidian-clip saved-page.html` or `obsidian-clip note.md` (`--url` gives a saved page without a canonical URL its source).
 
