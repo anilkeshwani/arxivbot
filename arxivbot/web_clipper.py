@@ -323,9 +323,13 @@ def _strip_schema_text(html: str) -> str:
 
 def is_flattened(page: dict) -> bool:
     """Whether Defuddle's body is the page's JSON-LD text, a long single line, rather than the page itself."""
-    content = (page.get("content") or "").strip()
     schema = page.get("schemaOrgData")
-    return len(content) > _FLAT_BODY_CHARS and "\n" not in content and _without_schema_text(schema) != schema
+    return _is_one_line(page) and _without_schema_text(schema) != schema
+
+
+def _is_one_line(page: dict) -> bool:
+    content = (page.get("content") or "").strip()
+    return len(content) > _FLAT_BODY_CHARS and "\n" not in content
 
 
 def _defuddle_html(html: str, url: str) -> dict:
@@ -363,7 +367,7 @@ def _unflatten(url: str, page: dict, html: str | None = None) -> dict:
     except (requests.RequestException, ClipError, LookupError) as e:
         LOGGER.warning(f"Saving {url} unformatted: Defuddle used its JSON-LD text as the body and a retry failed: {e}")
         return page
-    if not (retry.get("content") or "").strip() or is_flattened(retry):
+    if not (retry.get("content") or "").strip() or _is_one_line(retry):
         LOGGER.warning(f"Saving {url} unformatted: Defuddle used its JSON-LD text as the body, also on a retry")
         return page
     # The JSON-LD text may hold content the page hides, such as carousel slides, which the retry leaves out
