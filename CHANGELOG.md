@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-11-28
+
 ### Changed
 
 - Whether a paper is already in the vault is read from the frontmatter of the notes in `Papers/` (`s2_paper_id`, `arxiv_id` or `link`, `doi`), instead of from `.papers.db`. Notes imported before the database existed are now recognized, and nothing is left for two machines importing into the same vault to conflict over in git.
@@ -116,6 +118,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - Frontmatter strings are never wrapped across lines, and notes containing `---` in values or body text are parsed correctly.
 - `find_arxiv_links` matches 4-digit arXiv IDs.
 
+[0.9.0]: https://github.com/anilkeshwani/arxivbot/compare/v0.8.0...v0.9.0
+[0.8.0]: https://github.com/anilkeshwani/arxivbot/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/anilkeshwani/arxivbot/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/anilkeshwani/arxivbot/compare/v0.5.3...v0.6.0
 [0.5.3]: https://github.com/anilkeshwani/arxivbot/compare/v0.5.2...v0.5.3
