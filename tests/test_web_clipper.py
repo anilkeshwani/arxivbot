@@ -13,6 +13,7 @@ from arxivbot.web_clipper import (
     build_clipping,
     clip_file,
     clip_html,
+    clip_note_name,
     clip_url,
     sanitize_clip_filename,
 )
@@ -86,6 +87,36 @@ def test_clip_url_writes_note_and_skips_reclip(tmp_path, monkeypatch):
     assert created and other == tmp_path / "Meet Oak medical transcription.md"
     clip_url("https://third.example/meet-oak", tmp_path)
     assert (tmp_path / "Meet Oak medical transcription 2.md").exists()
+
+
+@pytest.mark.parametrize(
+    ("url", "title", "expected"),
+    [
+        ("https://en.wikipedia.org/wiki/Marie_Curie", "Marie Curie", "Marie Curie - Wikipedia"),
+        ("https://en.wikipedia.org/wiki/Marie_Curie", "Marie Curie - Wikipedia", "Marie Curie - Wikipedia"),
+        ("https://de.m.wikipedia.org/wiki/Marie_Curie", "Marie Curie", "Marie Curie - Wikipedia"),
+        ("https://zh-yue.wikipedia.org/wiki/X", "X", "X - Wikipedia"),
+        ("https://en.wikipedia.org/w/index.php?title=Marie_Curie&action=history", "History", "History"),
+        ("https://en.wiktionary.org/wiki/radium", "radium", "radium"),
+        ("https://example.com/wikipedia.org/wiki/X", "X", "X"),
+        ("", "Marie Curie", "Marie Curie"),
+    ],
+)
+def test_clip_note_name(url, title, expected):
+    assert clip_note_name(url, title) == expected
+
+
+def test_wikipedia_article_is_saved_with_a_suffix_its_title_lacks(tmp_path, monkeypatch):
+    monkeypatch.setattr(web_clipper, "run_defuddle", lambda url: {"title": "Marie Curie", "content": "Body"})
+    path, created = clip_url("https://en.wikipedia.org/wiki/Marie_Curie", tmp_path, today=date(2026, 12, 30))
+    assert created and path == tmp_path / "Marie Curie - Wikipedia.md"
+    assert 'title: "Marie Curie"\n' in path.read_text()
+
+    exported = tmp_path / "exports" / "Radium.md"
+    exported.parent.mkdir()
+    exported.write_text('---\ntitle: "Radium"\nsource: "https://en.wikipedia.org/wiki/Radium"\n---\nBody\n')
+    path, created = clip_file(exported, clippings_dir=tmp_path)
+    assert created and path == tmp_path / "Radium - Wikipedia.md"
 
 
 def test_clip_url_rejects_empty_extraction(tmp_path, monkeypatch):

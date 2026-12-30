@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- A clipping of a Wikipedia article (`https://<lang>.wikipedia.org/wiki/...`, desktop or mobile) is saved as `<title> - Wikipedia.md`. Wikipedia's page titles lost that suffix, so notes were named for the bare article title, which collides with a vault's own note on the topic. The note's `title` field is unchanged. A Web Clipper `.md` note of a Wikipedia article gets the suffix too if its name lacks it.
+
 ## [0.9.0] - 2026-11-28
 
 ### Changed
