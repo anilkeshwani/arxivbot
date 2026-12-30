@@ -36,6 +36,9 @@ _X_POST_PATH_RE = re.compile(r"^/(\w{1,15})/status/(\d+)")
 _MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 _MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _TWEET_TITLE_CHARS = 80
+# An article in any language edition, on the desktop or mobile site
+_WIKIPEDIA_ARTICLE_RE = re.compile(r"^https?://[a-z-]+\.(?:m\.)?wikipedia\.org/wiki/")
+_WIKIPEDIA_SUFFIX = " - Wikipedia"
 # A saved page's own URL, from its canonical link or og:url tag
 _PAGE_URL_TAG_RE = re.compile(
     r"<link[^>]+rel=[\"']canonical[\"'][^>]*>|<meta[^>]+property=[\"']og:url[\"'][^>]*>", re.I
@@ -151,6 +154,17 @@ def _x_post_title(url: str, content: str) -> str | None:
     if len(words) > _TWEET_TITLE_CHARS:
         words = words[:_TWEET_TITLE_CHARS].rsplit(" ", 1)[0] + "…"
     return f"@{m.group(1)} on X: {words}"
+
+
+def clip_note_name(url: str, title: str) -> str:
+    """The name a clipping of url is saved under: its title, with " - Wikipedia" appended once for a Wikipedia article.
+
+    Wikipedia's page titles lost that suffix, and a note named for the bare article title collides with the vault's
+    own note on the topic.
+    """
+    if not _WIKIPEDIA_ARTICLE_RE.match(url):
+        return title
+    return title.strip().removesuffix(_WIKIPEDIA_SUFFIX).rstrip() + _WIKIPEDIA_SUFFIX
 
 
 def build_clipping(url: str, page: dict, created: date) -> tuple[str, str]:
@@ -296,7 +310,7 @@ def _save_page(url: str, page: dict, clippings_dir: Path, today: date | None) ->
         message = "Defuddle extracted no content (page may need JavaScript or a login)"
         raise NeedsBrowserError(message, "no content, needs a login or JavaScript")
     title, note = build_clipping(url, page, today or date.today())
-    return _save(_new_note_path(clippings_dir, sanitize_clip_filename(title)), note)
+    return _save(_new_note_path(clippings_dir, sanitize_clip_filename(clip_note_name(url, title))), note)
 
 
 def _without_schema_text(data):
@@ -487,7 +501,8 @@ def clip_markdown(md_path: Path, clippings_dir: Path = CLIPPINGS_DIR) -> tuple[P
     note = md_path.read_text(encoding="utf-8")
     if (source := clipping_source(md_path)) and (existing := _already_clipped(source, clippings_dir)):
         return existing, False
-    return _save(_new_note_path(clippings_dir, sanitize_clip_filename(md_path.stem)), note)
+    name = clip_note_name(source or "", md_path.stem)
+    return _save(_new_note_path(clippings_dir, sanitize_clip_filename(name)), note)
 
 
 def clip_file(path: Path, url: str | None = None, clippings_dir: Path = CLIPPINGS_DIR) -> tuple[Path, bool]:
